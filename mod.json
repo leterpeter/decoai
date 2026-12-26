@@ -1,0 +1,16 @@
+{
+  "geode": "6.2.0",
+  "gd": { "win": "2.2091", "android": "2.2091", "mac": "2.2091", "ios": "2.2091" },
+  "id": "decoai.decorator",
+  "name": "Deco AI",
+  "version": "v1.0.0",
+  "developer": "decoai",
+  "description": "Type a style, decorate your selected objects. Free, no API key.",
+  "dependencies": { "geode.node-ids": ">=v1.23.3" },
+  "settings": {
+    "max-objects": { "type": "int", "name": "Max objects per run", "default": 1200, "min": 50, "max": 10000 },
+    "base-object": { "type": "int", "name": "Base square object ID", "description": "The plain 30x30 square that shapes are built from.", "default": 211, "min": 1, "max": 10000 },
+    "use-ollama": { "type": "bool", "name": "Use local AI (Ollama)", "description": "Optional. Needs Ollama running on this computer. Free, no key.", "default": false },
+    "ollama-model": { "type": "string", "name": "Ollama model", "default": "llama3.2" }
+  }
+}
