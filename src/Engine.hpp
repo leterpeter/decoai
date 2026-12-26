@@ -96,15 +96,15 @@ inline Style parse(std::string const& prompt) {
 
 // Merge touching blocks so a whole platform is outlined once (far fewer objects).
 inline std::vector<Rect> merge(std::vector<Rect> r) {
-    auto near = [](float a, float b) { return std::fabs(a - b) < 1.f; };
+    auto sameSpot = [](float a, float b) { return std::fabs(a - b) < 1.f; };
     for (bool changed = true; changed;) {
         changed = false;
         for (size_t i = 0; i < r.size(); i++)
             for (size_t j = i + 1; j < r.size(); j++) {
                 Rect &a = r[i], b = r[j];
-                bool row = near(a.y, b.y) && near(a.h, b.h) &&
+                bool row = sameSpot(a.y, b.y) && sameSpot(a.h, b.h) &&
                     a.x <= b.x + b.w + 1 && b.x <= a.x + a.w + 1;
-                bool col = near(a.x, b.x) && near(a.w, b.w) &&
+                bool col = sameSpot(a.x, b.x) && sameSpot(a.w, b.w) &&
                     a.y <= b.y + b.h + 1 && b.y <= a.y + a.h + 1;
                 if (!row && !col) continue;
                 float x = std::min(a.x, b.x), y = std::min(a.y, b.y);
