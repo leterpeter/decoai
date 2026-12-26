@@ -86,6 +86,9 @@ static std::string runDecorator(EditorUI* ui, std::string const& prompt) {
     findUsed(lel, usedGroups, usedColors);
     deco::Ids ids;
     ids.base = (int)Mod::get()->getSettingValue<int64_t>("base-object");
+    ids.glow = (int)Mod::get()->getSavedValue<int64_t>("glow-id", 0);
+    ids.glowW = (float)Mod::get()->getSavedValue<double>("glow-w", 30.0);
+    ids.glowH = (float)Mod::get()->getSavedValue<double>("glow-h", 30.0);
     if (!takeFree(usedColors, 20, 999, ids.chan, deco::ChanCount)) return "No free colour channels";
     if (deco::needsGroups(style) && !takeFree(usedGroups, 1, 9999, ids.group, deco::GroupCount))
         return "No free groups";
@@ -95,18 +98,20 @@ static std::string runDecorator(EditorUI* ui, std::string const& prompt) {
 
     deco::RGB colors[deco::ChanCount] = {
         deco::mix(style.base, {0, 0, 0}, .65f), style.base,
-        deco::mix(style.base, {255, 255, 255}, .55f), style.accent, style.accent};
+        deco::mix(style.base, {255, 255, 255}, .55f), style.accent, style.accent,
+        deco::mix(style.base, {25, 30, 80}, .85f),            // cool see-through shadow
+        deco::mix(style.base, {255, 245, 215}, .7f)};         // warm blended light
     for (int i = 0; i < deco::ChanCount; i++) {
         auto action = lel->m_effectManager->getColorAction(ids.chan[i]);
         if (!action) return "Could not create colour channels";
         ccColor3B c = {(GLubyte)colors[i].r, (GLubyte)colors[i].g, (GLubyte)colors[i].b};
-        float opacity = i == deco::Glow ? .22f : 1.f;
+        float opacity = i == deco::Glow ? .22f : i == deco::Shadow ? .4f : i == deco::Shine ? .18f : 1.f;
         action->m_colorID = ids.chan[i];
         action->m_color = action->m_fromColor = action->m_toColor = c;
         action->m_currentOpacity = action->m_fromOpacity = action->m_toOpacity = opacity;
         action->m_duration = 0.f;
         action->m_copyID = 0;
-        action->m_blending = i == deco::Glow;
+        action->m_blending = i == deco::Glow || i == deco::Shine;
     }
 
     std::string level;
@@ -154,8 +159,9 @@ class DecoPopup : public geode::Popup {
 
         button("Decorate", 105.f, 105.f, menu_selector(DecoPopup::onDecorate));
         button("Remove last", 255.f, 105.f, menu_selector(DecoPopup::onRemove));
-        button("Save palette", 105.f, 65.f, menu_selector(DecoPopup::onSavePalette));
-        button("Clear palette", 255.f, 65.f, menu_selector(DecoPopup::onClearPalette));
+        button("Palette", 70.f, 65.f, menu_selector(DecoPopup::onSavePalette));
+        button("Clear", 180.f, 65.f, menu_selector(DecoPopup::onClearPalette));
+        button("Set glow", 285.f, 65.f, menu_selector(DecoPopup::onSetGlow));
 
         m_status = CCLabelBMFont::create("", "bigFont.fnt");
         m_status->setPosition({180.f, 25.f});
@@ -219,6 +225,19 @@ class DecoPopup : public geode::Popup {
         for (int id : found) text += std::to_string(id) + ",";
         Mod::get()->setSavedValue("palette", text);
         status(fmt::format("Saved {} object types", found.size()));
+    }
+    void onSetGlow(CCObject*) {
+        auto obj = m_ui->m_selectedObject;
+        if (!obj)
+            if (auto arr = m_ui->getSelectedObjects())
+                if (arr->count() == 1) obj = static_cast<GameObject*>(arr->objectAtIndex(0));
+        if (!obj) return status("Select ONE glow object first");
+        auto size = obj->getContentSize();
+        if (size.width < 1 || size.height < 1) return status("That object can't be used");
+        Mod::get()->setSavedValue<int64_t>("glow-id", obj->m_objectID);
+        Mod::get()->setSavedValue<double>("glow-w", size.width);
+        Mod::get()->setSavedValue<double>("glow-h", size.height);
+        status("Glow object saved");
     }
     void onClearPalette(CCObject*) {
         Mod::get()->setSavedValue("palette", std::string());

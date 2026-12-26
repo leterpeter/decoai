@@ -13,14 +13,14 @@ namespace deco {
 
 struct Rect { float x, y, w, h; };          // bottom-left + size, in game units
 struct RGB { int r, g, b; };
-enum Chan { Dark, Mid, Light, Accent, Glow, ChanCount };
+enum Chan { Dark, Mid, Light, Accent, Glow, Shadow, Shine, ChanCount };
 enum Group { All, FrameA, FrameB, LoopA, LoopB, GroupCount };
 
 struct Style {
     RGB base{40, 90, 220}, accent{90, 230, 255};
     bool glow = true, studs = true, panels = true, crystals = false, vines = false,
          bricks = false, stripes = false, stars = false, fireflies = false,
-         butterflies = false, petals = false;
+         butterflies = false, petals = false, pillar = false;
     float density = 1.f;
     std::vector<int> ids;                    // extra object IDs chosen by the user
 };
@@ -63,6 +63,8 @@ inline Style parse(std::string const& prompt) {
         {"purple", {130, 50, 210}}, {"pink", {240, 90, 180}},  {"white", {225, 230, 240}},
         {"black", {14, 14, 18}},   {"brown", {110, 70, 40}},   {"gray", {110, 115, 125}},
     };
+    s.pillar = has({"pillar", "column", "greek"});
+    if (s.pillar) { s.base = {210, 205, 192}; s.accent = {150, 128, 98}; }
     std::vector<RGB> picked;                 // in the order typed: first = base, second = accent
     for (auto& w : words)
         for (auto& c : cols)
@@ -116,7 +118,7 @@ inline std::vector<Rect> merge(std::vector<Rect> r) {
     return r;
 }
 
-struct Ids { int base = 211; int chan[ChanCount]{}; int group[GroupCount]{}; };
+struct Ids { int base = 211; int chan[ChanCount]{}; int group[GroupCount]{}; int glow = 0; float glowW = 30, glowH = 30; };
 
 struct Builder {
     Ids ids;
@@ -144,6 +146,16 @@ struct Builder {
         if (rot != 0) s += ",6," + num(rot);
         if (!groups.empty()) s += ",57," + groups;
         push(s);
+    }
+    // Soft see-through light or shadow, using the glow object the user picked.
+    void soft(float cx, float cy, float w, float h, int chan, int z) {
+        if (ids.glow <= 0) {   // no glow picked yet: three faint squares instead
+            for (float k : {1.f, .65f, .35f}) box(cx, cy, w * k, h * (.4f + .6f * k), chan, z);
+            return;
+        }
+        push("1," + std::to_string(ids.glow) + ",2," + num(cx) + ",3," + num(cy) + ",21," +
+             std::to_string(ids.chan[chan]) + ",24,3,25," + std::to_string(z) + ",128," +
+             num(w / ids.glowW) + ",129," + num(h / ids.glowH) + ",64,1,67,1,121,1");
     }
     void custom(int id, float x, float y, float scale) {
         push("1," + std::to_string(id) + ",2," + num(x) + ",3," + num(y) + ",21," +
@@ -188,6 +200,157 @@ struct Builder {
     }
 };
 
+// A thin bar from one point to another: used for curves and cracks.
+inline void stroke(Builder& b, float x1, float y1, float x2, float y2, float t, int chan, int z) {
+    float dx = x2 - x1, dy = y2 - y1;
+    b.box((x1 + x2) / 2, (y1 + y2) / 2, std::hypot(dx, dy) + t * .5f, t, chan, z,
+          -std::atan2(dy, dx) * 57.29578f);
+}
+
+// Mid (stone) colour at any brightness, using the object's HSV setting.
+inline void tone(Builder& b, size_t before, float v) {
+    if (b.out.size() <= before) return;
+    v = std::clamp(v, .3f, 1.25f);
+    float shade = std::clamp((.92f - v) * 2.2f, 0.f, 1.f);       // 0 = lit, 1 = deep shadow
+    int hue = shade > 0 ? 180 : 0;
+    float sat = shade > 0 ? .4f + 3.2f * shade : 1.f;
+    b.out.back() += ",41,1,43," + std::to_string(hue) + "a" + Builder::num(sat) + "a" + Builder::num(v) + "a0a0";
+}
+inline void stone(Builder& b, float x, float y, float w, float h, float v, int z, float rot = 0) {
+    size_t n = b.out.size();
+    b.box(x, y, w, h, Mid, z, rot);
+    tone(b, n, v);
+}
+inline void line(Builder& b, float x1, float y1, float x2, float y2, float t, float v, int z) {
+    size_t n = b.out.size();
+    stroke(b, x1, y1, x2, y2, t, Mid, z);
+    tone(b, n, v);
+}
+// Brightness across a round surface lit from the upper left (u goes 0 to 1).
+inline float lit(float u) {
+    float a = (u - .5f) * 2.9f;
+    return .55f + .62f * std::max(0.f, std::cos(a + .55f));
+}
+
+// A round disc: 12 turned bars make a smooth 24-sided circle.
+inline void disc(Builder& b, float cx, float cy, float radius, float v, int z) {
+    for (int a = 0; a < 180; a += 15) stone(b, cx, cy, radius * 1.983f, radius * .261f * 1.02f, v, z, (float)a);
+    stone(b, cx, cy, radius * 1.4f, radius * 1.4f, v, z);
+}
+
+// Scroll with a smooth raised spiral. side is -1 (left) or 1 (right).
+inline void volute(Builder& b, float cx, float cy, float radius, int side) {
+    disc(b, cx, cy, radius * 1.1f, .5f, 39);
+    disc(b, cx, cy, radius * 1.02f, .92f, 40);
+    int const steps = radius < 8 ? 30 : 48;
+    float px = cx, py = cy + radius * .9f;
+    for (int i = 1; i <= steps; i++) {
+        float k = (float)i / steps, a = k * 13.2f, r = radius * .9f * std::pow(1 - k * .86f, 1.15f);
+        float t = std::max(.7f, radius * .13f * (1 - k * .6f));
+        float x = cx + side * std::sin(a) * r, y = cy + std::cos(a) * r;
+        line(b, px + .45f, py - .6f, x + .45f, y - .6f, t, .52f, 41);
+        line(b, px, py, x, y, t * .8f, 1.18f, 42);
+        px = x, py = y;
+    }
+    b.box(cx, cy, radius * .22f, radius * .22f, Accent, 43, 45);
+}
+
+// A rounded ring seen from the side: half-round ends and shading from dark to light.
+inline void torus(Builder& b, float cx, float y, float height, float width) {
+    float rad = height / 2, mid = y + rad, half = width / 2 - rad;
+    for (int side : {-1, 1}) disc(b, cx + side * half, mid, rad, .72f, 30);
+    int const n = 7;
+    for (int i = 0; i < n; i++) {
+        float u = (i + .5f) / n;                       // 0 = underside, 1 = top
+        float off = (u - .5f) * 2, inset = rad * (1 - std::sqrt(std::max(0.f, 1 - off * off)));
+        stone(b, cx, y + height * u, width - 2 * inset, height / n + .25f,
+              .56f + .66f * std::sin(u * 2.3f), 31);
+    }
+}
+
+// A carved leaf: dark backing, rounded lobes, a centre rib and a curled tip.
+inline void leaf(Builder& b, float x, float y, float height, float width, int z, float light) {
+    for (int i = 0; i < 5; i++) {
+        float u = i / 5.f, hw = width / 2 * (1 - u * u * .75f), ly = y + height * u;
+        for (int side : {-1, 1}) {
+            line(b, x, ly - .3f, x + side * (hw + .8f), ly + height * .1f - .3f, height * .17f, .45f, z);
+            line(b, x, ly, x + side * hw, ly + height * .12f, height * .11f,
+                 ((side > 0 ? 1.12f : .9f) - (i % 2) * .12f) * light, z + 1);
+        }
+    }
+    line(b, x, y, x, y + height * .9f, .8f, .55f, z + 2);
+    for (int a : {0, 45}) stone(b, x, y + height, width * .3f, width * .3f, .5f, z + 2, (float)a);
+    for (int a : {0, 45}) stone(b, x, y + height - .4f, width * .2f, width * .2f, 1.18f, z + 3, (float)a);
+}
+
+// A weathered stone block with a lit top, shaded sides and a chipped edge.
+inline void block(Builder& b, float cx, float y, float width, float height, int z) {
+    stone(b, cx, y + height / 2, width, height, .88f, z + 1);
+    stone(b, cx, y + height - height * .12f, width, height * .24f, 1.18f, z + 2);
+    stone(b, cx, y + height * .1f, width, height * .2f, .62f, z + 2);
+    for (int i = 0; i < 4; i++)   // soft shade fading in from the left
+        stone(b, cx - width * (.47f - i * .06f), y + height / 2, width * .062f, height, .58f + i * .08f, z + 3);
+}
+
+// One weathered Greek pillar filling the area r.
+inline void pillar(Builder& b, Rect r, std::mt19937& rng) {
+    auto rnd = [&](float lo, float hi) { return std::uniform_real_distribution<float>(lo, hi)(rng); };
+    float w = r.w, cx = r.x + w / 2, top = r.y + r.h;
+    float cap = std::min(w * .95f, r.h * .27f), foot = std::min(w * .45f, r.h * .14f);
+    float y0 = r.y + foot, y1 = top - cap, sw = w * .76f, h = y1 - y0, taper = .9f;
+    // shaft with many deep grooves
+    int const flutes = 9, strips = flutes * 5;
+    float const profile[5] = {1.08f, .78f, .87f, .98f, 1.04f};
+    for (int i = 0; i < strips; i++) {
+        float u = (i + .5f) / strips, x = (u - .5f) * sw;
+        // split each strip by height, so shadow gathers under the capital and above the base
+        line(b, cx + x, y0, cx + x * taper, y1, sw / strips + .45f, lit(1 - u) * profile[4 - i % 5], 20);
+    }
+    // shadow thrown on the wall behind, down and to the right
+    b.soft(cx - sw * .55f, r.y + r.h / 2, w * .9f, r.h * 1.05f, Shadow, 2);      // on the wall
+    // base: broken ground blocks and two rounded rings
+    block(b, cx - w * .36f, r.y, w * .58f, foot * .34f, 26);
+    block(b, cx + w * .3f, r.y, w * .7f, foot * .34f, 26);
+    torus(b, cx, r.y + foot * .34f, foot * .34f, w * 1.1f);
+    stone(b, cx, r.y + foot * .74f, w * .9f, foot * .14f, .6f, 30);
+    torus(b, cx, r.y + foot * .8f, foot * .22f, w * .96f);
+    // capital: neck ring, two rows of leaves, scrolls, three-step top
+    torus(b, cx, y1, cap * .09f, w * .9f);
+    float ly = y1 + cap * .09f;
+    stone(b, cx, ly + cap * .22f, w * .72f, cap * .44f, .55f, 33);
+    for (int k = -2; k <= 2; k++) leaf(b, cx + k * w * .19f, ly + cap * .08f, cap * .34f, w * .2f, 34, .72f + .05f * k);
+    for (int k = -2; k <= 1; k++) leaf(b, cx + (k + .5f) * w * .22f, ly, cap * .23f, w * .24f, 38, 1.f + .07f * k);
+    for (int side : {-1, 1}) volute(b, cx + side * w * .52f, y1 + cap * .5f, cap * .13f, side);
+    volute(b, cx, y1 + cap * .53f, cap * .08f, 1);
+    block(b, cx, y1 + cap * .61f, w * 1.14f, cap * .09f, 44);
+    block(b, cx, y1 + cap * .71f, w * 1.24f, cap * .11f, 44);
+    block(b, cx, y1 + cap * .83f, w * 1.36f, cap * .17f, 44);
+    // see-through shadows (left, under the top, above the base)
+    b.soft(cx - sw * .33f, y0 + h / 2, sw * .55f, h, Shadow, 27);
+    b.soft(cx, y1 - h * .03f, sw * 1.25f, h * .2f, Shadow, 27);
+    b.soft(cx, y0 + h * .015f, sw * 1.2f, h * .08f, Shadow, 27);
+    b.soft(cx, y1 + cap * .58f, w * 1.1f, cap * .2f, Shadow, 43);
+    // blended light (from the right)
+    b.soft(cx + sw * .2f, y0 + h * .5f, sw * .5f, h * .95f, Shine, 27);
+    b.soft(cx + sw * .26f, y0 + h * .55f, sw * .18f, h * .75f, Shine, 27);
+    b.soft(cx + w * .52f, y1 + cap * .53f, cap * .3f, cap * .3f, Shine, 46);
+    b.soft(cx + w * .25f, top - cap * .03f, w * .9f, cap * .12f, Shine, 48);
+    b.soft(cx + w * .25f, r.y + foot * .62f, w * .7f, foot * .3f, Shine, 36);
+    // long broken cracks that cross the column, with chipped-out patches
+    int cracks = std::clamp((int)(r.h / 100), 2, 4);
+    for (int c = 0; c < cracks; c++) {
+        float half = sw * taper * .47f;
+        float x = cx - half, y = y0 + h * (c + rnd(.25f, .6f)) / cracks, slope = rnd(.1f, .8f);
+        for (int i = 0; i < 9; i++) {
+            float nx = x + half * 2 / 9, ny = std::clamp(y + (nx - x) * slope + rnd(-3.5f, 3.5f), y0 + 3, y1 - 5);
+            float t = .4f + .9f * std::sin((i + .5f) / 9 * 3.14f);
+            line(b, x + .3f, y - .9f, nx + .3f, ny - .9f, t * .6f, 1.22f, 28);
+            line(b, x, y, nx, ny, t, .38f, 29);
+            x = nx, y = ny;
+        }
+    }
+}
+
 inline bool needsGroups(Style const& s) { return s.butterflies; }
 
 inline void decorate(Builder& b, std::vector<Rect> const& blocks, Style const& s, unsigned seed) {
@@ -195,6 +358,15 @@ inline void decorate(Builder& b, std::vector<Rect> const& blocks, Style const& s
     auto rnd = [&](float lo, float hi) { return std::uniform_real_distribution<float>(lo, hi)(rng); };
     auto rects = merge(blocks);
     if (rects.empty()) return;
+    if (s.pillar) {   // the whole selection becomes one pillar
+        float x0 = rects[0].x, y0 = rects[0].y, x1 = x0, y1 = y0;
+        for (auto& r : rects) {
+            x0 = std::min(x0, r.x); y0 = std::min(y0, r.y);
+            x1 = std::max(x1, r.x + r.w); y1 = std::max(y1, r.y + r.h);
+        }
+        pillar(b, {x0, y0, x1 - x0, y1 - y0}, rng);
+        return;
+    }
     // Reserve room for the animation loop so it is never cut in half by the object limit.
     size_t fullLimit = b.limit;
     if (s.butterflies) {
